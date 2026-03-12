@@ -2,7 +2,7 @@
 
 ## Overview
 
-The renderer is a React 19 + Tailwind v4 app served by Vite (dev) or built to `dist/renderer/` (prod). It communicates with the Electron main process exclusively through `window.electronAPI`, which is exposed by the preload script via `contextBridge`.
+The renderer is a React 19 + Tailwind v4 app served by Vite (dev) or built to `dist/renderer/` (prod). It communicates with the Electron main process exclusively through `window.electronAPI`, which is exposed by the preload script via `contextBridge`. The UI now supports both read operations (DOM scraping) and write operations (Heimdall API mutations) via these bridge methods.
 
 ## Entry Flow
 
@@ -18,13 +18,14 @@ renderer/src/main.tsx
         └── <App />
 
 renderer/src/App.tsx
-  └── useAuth() -> { authenticated, checking, login }
+  └── useAuth() -> { authenticated, login }
   └── <div class="flex min-h-screen">
         ├── <Sidebar authenticated={authenticated} />
         └── <div class="flex flex-1 flex-col">
               ├── <header> (auth status / login button)
               └── <main>
                     └── <Dashboard authenticated={authenticated} />
+
 ```
 
 ## Component Tree
@@ -34,219 +35,131 @@ App
 ├── Sidebar                     -- left nav bar, connection status
 │
 ├── Header                      -- inline in App.tsx
-│   ├── "Checking session..."   -- when checking === true
 │   ├── "Connected" (green dot) -- when authenticated === true
 │   └── "Login to Dice" button  -- when authenticated === false
 │
 └── Dashboard
     ├── Invoice Section
     │   ├── "Fetch Invoices" button
-    │   ├── Auth warning (if not authenticated)
-    │   ├── Error display (if fetchError)
-    │   └── InvoiceTable (if invoices.length > 0)
+    │   └── InvoiceTable
     │       └── Paginated table (10/page)
-    │           └── "View" button per row -> openWidgetPage
+    │           └── ActionMenu per row -> (View, Quick View, Decline, Revert)
     │
-    └── PendingInvoiceSection
-        ├── Mode selector (radio: "Fetch All" | "Top N")
-        ├── Count input (when mode === 'topN')
-        ├── "Fetch Pending Invoices" button
-        ├── Auth warning / Error display
-        └── InvoiceTable (if invoices.length > 0)
+    ├── PendingInvoiceSection
+    │   ├── Mode selector (radio: "Fetch All" | "Top N")
+    │   ├── Count input (when mode === 'topN')
+    │   ├── "Fetch Pending Invoices" button
+    │   └── InvoiceTable
+    │       └── ActionMenu per row
+    │
+    ├── InvoicePreviewModal     -- Shows scraped detail data (Quick View)
+    ├── DeclineModal            -- Form to decline an invoice
+    └── RevertWorkflowModal     -- Form to fetch stages and revert an invoice
+
 ```
 
 ## Components
 
-### App.tsx
-- Root layout component
-- Uses `useAuth()` hook for authentication state
-- Renders `Sidebar` + header + `Dashboard`
-- Header shows auth status: checking -> connected -> login button
+### App.tsx & Sidebar.tsx
 
-### Sidebar.tsx
-- Fixed width sidebar (`w-60`)
-- Dice "D" logo + brand name
-- Nav links: Dashboard (active), Invoices, Widgets (static, no routing)
-- Bottom: connection status indicator (green dot when authenticated, gray when not)
-- Props: `{ authenticated: boolean }`
+* **App**: Root layout component using flexbox. Uses `useAuth()` hook.
+* **Sidebar**: Fixed width (`w-60`), Dice branding, connection status indicator (green dot when authenticated).
 
 ### Dashboard.tsx
-- Main content area
-- Uses `useWidgetAPI()` hook for widget state and actions
-- Finds widgets by config id: `'invoice'` and `'pending-invoice'`
-- **Invoice section**: Fetch button calls `runWidget('invoice')`, result stored in local `invoices` state, passed to `InvoiceTable`
-- **View action**: Opens the base invoices page via `openWidgetPage('invoice', DICE_INVOICES_BASE, invoice.invoiceRef)`. The main process injects an auto-click script that finds the matching row by `invoiceRef` and clicks its View button (with pagination support).
-- Props: `{ authenticated: boolean }`
 
-### InvoiceTable.tsx
-- Paginated table component, 10 items per page
-- Columns: Invoice Ref, Business Name, Bill #, Date, Amount, Status, Actions
-- Status badges with color mapping:
-  - PENDING: yellow
-  - SETTLEMENT PENDING: amber
-  - POHOLD / REJECTED: red
-  - APPROVED / PAID: green
-  - Default: gray
-- "View" button in Actions column calls `onView(invoice)`
-- Pagination: Previous/Next + numbered page buttons with ellipsis
-- Props: `{ invoices: Invoice[], onView: (invoice: Invoice) => void }`
+* Main content area orchestrating state for both standard and pending invoices.
+* Manages the visibility and state of the newly introduced action modals (`DeclineModal`, `RevertWorkflowModal`, `InvoicePreviewModal`).
+* Uses `useWidgetAPI()` to run extraction tasks and interact with the main process.
+
+### InvoiceTable.tsx & ActionMenu.tsx
+
+* **InvoiceTable**: Paginated table component (10 items/page). Displays status badges (PENDING: yellow, APPROVED: green, REJECTED: red, etc.).
+* **ActionMenu**: Replaces the single "View" button. A dropdown menu offering:
+* **View**: Opens the Dice page in a new window via auto-click.
+* **Quick View**: Runs a background detail-extraction task and shows the result in `InvoicePreviewModal`.
+* **Decline**: Opens `DeclineModal`.
+* **Revert to Workflow**: Opens `RevertWorkflowModal`.
+
+
+
+### Modals (New)
+
+* **InvoicePreviewModal**: Renders a structured view of the deep data scraped via `detailExtractor`.
+* **DeclineModal**: Prompts the user for a remark, then calls `window.electronAPI.declineInvoice()`.
+* **RevertWorkflowModal**: First fetches available workflow stages via `getInvoiceFlowStages()`, allows the user to select one and add remarks, then calls `revertToWorkflow()`.
 
 ### PendingInvoiceSection.tsx
-- Self-contained section for pending invoices
-- Mode selector: radio buttons for "Fetch All" vs "Top N"
-- When "Top N" selected, shows count input (default 5, min 1)
-- Fetch button calls `runWidget('pending-invoice', undefined, { mode, count })`
-- Reuses `InvoiceTable` for display
-- View action opens the base pending invoices page via `openWidgetPage('pending-invoice', DICE_PENDING_INVOICES_BASE, invoice.invoiceRef)`. Auto-click script finds and clicks the matching row.
-- Props: `{ widgetName, widgetDescription, authenticated, runWidget, openWidgetPage }`
 
-### WidgetCard.tsx (UNUSED)
-- Generic card for any widget
-- Shows: name, description, version, status badge, error message, result preview (JSON), Run button
-- Status styles: idle (gray), running (amber), success (green), error (red)
-
-### WidgetContainer.tsx (UNUSED)
-- Grid of `WidgetCard`s (responsive: 1/2/3 columns)
-- Empty state: "No widgets loaded" with instruction to add to `widgets/`
+* Self-contained section for pending invoices with a Mode selector ("Fetch All" vs "Top N").
+* Reuses `InvoiceTable` and integrates with the same modal components for row actions.
 
 ## Hooks
 
 ### useAuth()
 
-**File**: `renderer/src/hooks/useAuth.ts`
-
-**State**:
-- `authenticated: boolean` (default `false`)
-- `checking: boolean` (default `true`)
-
-**On mount**:
-1. Calls `window.electronAPI.checkAuth()` -> sets `authenticated` from result
-2. Sets `checking = false` when done
-
-**Event subscription**:
-- Listens for `auth:loginComplete` via `window.electronAPI.onAuthEvent()`
-- Updates `authenticated` when login completes
-
-**Actions**:
-- `login()`: Calls `window.electronAPI.login()` which opens the login window
-
-**Returns**: `{ authenticated, checking, login }`
+* Manages `authenticated` state. Checks session cookies on mount and listens for `auth:loginComplete`.
 
 ### useWidgetAPI()
 
-**File**: `renderer/src/hooks/useWidgetAPI.ts`
-
-**State**:
-- `widgets: WidgetState[]` (array of `{ config, status, result, error }`)
-- `loading: boolean` (default `true`)
-
-**On mount**:
-1. Calls `window.electronAPI.listWidgets()` -> creates `WidgetState[]` with `status: 'idle'`
-2. Sets `loading = false` when done
-
-**Event subscriptions**:
-- `widget:taskComplete` -> updates widget status to `'success'` with result (currently never fired from main)
-- `widget:error` -> updates widget status to `'error'` with message (currently never fired from main)
-
-**Actions**:
-- `runWidget(widgetId, action?, params?)`:
-  1. Sets widget status to `'running'`
-  2. Calls `window.electronAPI.runWidgetTask(widgetId, action, params)`
-  3. On success: sets status `'success'`, stores result, returns data
-  4. On error: sets status `'error'`, stores error message, re-throws
-- `openWidgetPage(widgetId, url, autoClickInvoiceRef?)`: Calls `window.electronAPI.openWidgetPage(widgetId, url, autoClickInvoiceRef)`
-
-**Returns**: `{ widgets, loading, runWidget, openWidgetPage }`
+* Manages widget list state.
+* `runWidget(widgetId, action?, params?)`: Executes a widget task. Now heavily used with `params: { viewId: string }` to trigger the "detail mode" scraping for Quick Views.
+* `openWidgetPage`: Opens visible managed windows for user interaction.
 
 ## Types (renderer/src/types/widget.ts)
 
+*Note: The `ElectronAPI` interface has been expanded to support Heimdall API calls.*
+
 ```typescript
-interface WidgetConfig {
+// ... (WidgetConfig, WidgetResult, WidgetState, Invoice remain the same) ...
+
+interface FlowStage {
   id: string;
   name: string;
-  description: string;
-  version: string;
-}
-
-interface WidgetResult {
-  widgetId: string;
-  data: unknown;
-  timestamp: number;
-}
-
-type WidgetStatus = 'idle' | 'running' | 'success' | 'error';
-
-interface WidgetState {
-  config: WidgetConfig;
-  status: WidgetStatus;
-  result: WidgetResult | null;
-  error: string | null;
-}
-
-interface Invoice {
-  invoiceRef: string;
-  businessName: string;
-  billNumber: string;
-  billDate: string;
-  amount: string;
-  category: string;
-  service: string;
-  status: string;
-  poNumber: string;
-  viewId: string | null;
 }
 
 interface ElectronAPI {
+  // Auth
   login: () => Promise<{ success: boolean }>;
   checkAuth: () => Promise<{ authenticated: boolean }>;
   onAuthEvent: (channel: 'auth:loginComplete', callback: (data: unknown) => void) => () => void;
+  
+  // Widgets / Scraping
   runWidgetTask: (widgetId: string, action?: string, params?: Record<string, unknown>) => Promise<unknown>;
   openWidgetPage: (widgetId: string, url: string, autoClickInvoiceRef?: string) => Promise<{ success: boolean }>;
   fetchWidgetData: (widgetId: string, query?: Record<string, unknown>) => Promise<unknown>;
   listWidgets: () => Promise<WidgetConfig[]>;
-  onWidgetEvent: (channel: 'widget:taskComplete' | 'widget:error' | 'widget:windowClosed', callback: (data: unknown) => void) => () => void;
+  onWidgetEvent: (channel: string, callback: (data: unknown) => void) => () => void;
+
+  // Heimdall API Actions (New)
+  declineInvoice: (invoiceId: string, remark: string) => Promise<unknown>;
+  getInvoiceFlowStages: (invoiceId: string) => Promise<FlowStage[]>;
+  revertToWorkflow: (invoiceId: string, stage: string, remarks: string) => Promise<unknown>;
+  resolveInvoiceIdByRef: (invoiceRef: string) => Promise<string>;
 }
 
-// Global declaration
 declare global {
   interface Window {
     electronAPI: ElectronAPI;
   }
 }
+
 ```
-
-**Note**: `WidgetConfig` is defined in both `renderer/src/types/widget.ts` and `main/widgetEngine.ts`. They have the same shape but are separate definitions (no shared import across the process boundary).
-
-## Styling
-
-- **Framework**: Tailwind CSS v4 via `@tailwindcss/vite` plugin
-- **Import**: `@import "tailwindcss"` in `renderer/src/index.css`
-- **Font**: Inter (loaded from Google Fonts in `index.html`)
-- **Approach**: Utility classes only. No separate CSS files per component. No CSS modules.
-- **Color palette**: Gray scale for layout, blue-600 for primary actions, status-specific colors for badges
-- **No Tailwind config file**: Tailwind v4 uses the Vite plugin directly without a separate config
 
 ## Electron Bridge (window.electronAPI)
 
-All communication between renderer and main process goes through `window.electronAPI`:
-
 | Method | IPC Channel | Direction | Purpose |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `login()` | `auth:login` | invoke | Open login window |
 | `checkAuth()` | `auth:check` | invoke | Check session cookies |
-| `onAuthEvent(channel, cb)` | `auth:loginComplete` | listen | Receive login success event |
-| `runWidgetTask(id, action, params)` | `widget:run` | invoke | Execute a widget task |
-| `openWidgetPage(id, url, autoClickInvoiceRef?)` | `widget:openPage` | invoke | Open a Dice page in new window; optionally auto-click a specific invoice row |
-| `fetchWidgetData(id, query)` | `widget:fetchData` | invoke | Run extractor in open widget window |
-| `listWidgets()` | `widget:list` | invoke | Get all loaded widget configs |
-| `onWidgetEvent(channel, cb)` | various | listen | Receive widget events (taskComplete, error, windowClosed) |
+| `runWidgetTask(...)` | `widget:run` | invoke | Execute a widget task (list or detail mode) |
+| `openWidgetPage(...)` | `widget:openPage` | invoke | Open a Dice page and optionally auto-click a row |
+| `declineInvoice(...)` | `invoice:decline` | invoke | Call Heimdall API to decline an invoice |
+| `getInvoiceFlowStages(...)` | `invoice:getFlowStages` | invoke | Call Heimdall API to get workflow stages |
+| `revertToWorkflow(...)` | `invoice:revertToWorkflow` | invoke | Call Heimdall API to change invoice stage |
+| `resolveInvoiceIdByRef(...)` | `invoice:resolveIdByRef` | invoke | Silently resolve a ref string to a numeric ID |
 
-Every `on*` method returns an unsubscribe function `() => void` for cleanup in `useEffect`.
+## Styling & Build Config
 
-## Build Config
-
-- **Vite root**: `renderer/`
-- **Path alias**: `@` -> `renderer/src` (configured in both `vite.config.ts` and `tsconfig.renderer.json`)
-- **Dev server**: Port 5173, strict port
-- **Build output**: `dist/renderer/`
-- **Plugins**: `@vitejs/plugin-react`, `@tailwindcss/vite`
+* **Framework**: Tailwind CSS v4 via `@tailwindcss/vite` plugin (no config file needed).
+* **Vite path alias**: `@` -> `renderer/src`.
+* **Build output**: `dist/renderer/`.
