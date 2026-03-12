@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "CommonJS",
+    "moduleResolution": "node",
+    "esModuleInterop": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "outDir": "dist/main",
+    "rootDir": ".",
+    "resolveJsonModule": true,
+    "declaration": true
+  },
+  "include": ["main/**/*.ts", "preload/**/*.ts", "widgets/**/*.ts", "automation/**/*.ts", "extraction/**/*.ts", "utils/**/*.ts"],
+  "exclude": ["node_modules", "renderer"]
+}
