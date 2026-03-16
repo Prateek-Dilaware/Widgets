@@ -10,6 +10,7 @@
 |  main/widgetEngine.ts  -- widget registry, loading, run/open/fetch    |
 |  main/ipcRouter.ts     -- centralized ipcMain.handle() registrations  |
 |  main/windowManager.ts -- creates/manages 4 window types              |
+|  main/apiService.ts    -- backend bridge (Heimdall API + ID resolver) |
 |                                                                       |
 |  automation/scriptRunner.ts  -- executeJavaScript wrapper             |
 |  extraction/domExtractor.ts  -- generic DOM helpers (currently unused)|
@@ -26,6 +27,7 @@
 |  hooks/useWidgetAPI.ts -- widget state + run/open actions             |
 |  types/widget.ts       -- shared TypeScript interfaces                |
 +-----------------------------------------------------------------------+
+
 ```
 
 ## IPC Channels
@@ -33,177 +35,87 @@
 ### Renderer -> Main (ipcRenderer.invoke / ipcMain.handle)
 
 | Channel | Payload | Returns | Handler |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `auth:login` | none | `{ success: boolean }` | `createLoginWindow()` |
 | `auth:check` | none | `{ authenticated: boolean }` | `checkAuth()` -- checks Dice session cookies |
 | `widget:run` | `{ widgetId, action?, params? }` | `unknown` (typically `Invoice[]`) | `widgetEngine.run()` -> `task.execute()` |
-| `widget:openPage` | `{ widgetId, url, autoClickInvoiceRef? }` | `{ success: boolean }` | `widgetEngine.openPage()` -> `createWidgetWindow()` + optional auto-click script |
+| `widget:openPage` | `{ widgetId, url, autoClickInvoiceRef? }` | `{ success: boolean }` | `widgetEngine.openPage()` -> `createWidgetWindow()` + auto-click script |
 | `widget:fetchData` | `{ widgetId, query? }` | `unknown` | `widgetEngine.fetchData()` -> runs extractor in open widget window |
 | `widget:list` | none | `WidgetConfig[]` | `widgetEngine.listWidgets()` |
+| `invoice:decline` | `{ invoiceId, remark }` | `unknown` | `apiService.declineInvoice()` |
+| `invoice:getFlowStages` | `{ invoiceId }` | `FlowStage[]` | `apiService.getInvoiceFlowStages()` |
+| `invoice:revertToWorkflow` | `{ invoiceId, stage, remarks }` | `unknown` | `apiService.revertToWorkflow()` |
+| `invoice:resolveIdByRef` | `{ invoiceRef }` | `string` (internal ID) | `apiService.resolveInvoiceIdByRef()` |
 
 ### Main -> Renderer (webContents.send / ipcRenderer.on)
 
 | Channel | Payload | When Sent |
-|---|---|---|
+| --- | --- | --- |
 | `auth:loginComplete` | `{ authenticated: true }` | Login window navigates to `/app/` or `/app` |
 | `widget:windowClosed` | `{ widgetId }` | A managed widget window is closed |
 | `widget:taskComplete` | -- | **Never sent** (subscribed in renderer but unused) |
 | `widget:error` | -- | **Never sent** (subscribed in renderer but unused) |
 
-## Data Flow: Running a Widget Task
+## Data Flow: ID Resolution vs. Auto-Click
 
-```
-Renderer (Dashboard)                     Main Process
-       |                                      |
-       |-- ipcRenderer.invoke('widget:run',   |
-       |   { widgetId: 'invoice' })           |
-       |------------------------------------>>|
-       |                                      |
-       |                          ipcRouter handles 'widget:run'
-       |                          widgetEngine.run(payload)
-       |                                      |
-       |                          widget.task.execute(context, params)
-       |                                      |
-       |                          1. context.openWindow(url)
-       |                             -> createScrapingWindow(url)
-       |                             -> BrowserWindow loads Dice page
-       |                                      |
-       |                          2. waitForTable(context, win)
-       |                             -> polls DOM until <table> has rows
-       |                                      |
-       |                          3. context.executeScript(win, extractor.script)
-       |                             -> win.webContents.executeJavaScript(script)
-       |                             -> returns Invoice[] from DOM
-       |                                      |
-       |                          4. context.closeWindow(win)
-       |                                      |
-       |<<------------------------------------|
-       |   returns Invoice[]                  |
-       |                                      |
-       setInvoices(result)
-       InvoiceTable renders data
-```
+The app uses two different strategies for interacting with specific invoices:
 
-## Data Flow: Viewing an Invoice (Auto-Click)
-
-When the user clicks "View" on a row, the renderer passes the invoice's `invoiceRef` string (not a `_id` URL) to the main process. The widget engine opens a widget window to the base page and injects a script that searches for the matching row and clicks it.
-
-```
-Renderer (Dashboard)                     Main Process
-       |                                      |
-       |-- openWidgetPage('invoice',          |
-       |   DICE_INVOICES_BASE,                |
-       |   invoice.invoiceRef)                |
-       |------------------------------------>>|
-       |                                      |
-       |                          ipcRouter handles 'widget:openPage'
-       |                          widgetEngine.openPage(payload)
-       |                                      |
-       |                          1. createWidgetWindow(widgetId, url)
-       |                             -> BrowserWindow loads base invoices page
-       |                                      |
-       |                          2. if autoClickInvoiceRef provided:
-       |                             win.webContents.on('did-finish-load')
-       |                             -> injects auto-click script
-       |                                      |
-       |                          Auto-click script (runs in page):
-       |                            a. waitForTableThenSearch()
-       |                               -> polls until <table> has rows
-       |                            b. findRowAndClick()
-       |                               -> scans rows for matching invoiceRef
-       |                               -> clicks View button if found
-       |                            c. if not found, tryNextPage()
-       |                               -> clicks next pagination button
-       |                               -> waits for page change
-       |                               -> repeats search on new page
-       |                                      |
-       |<<------------------------------------|
-       |   returns { success: true }          |
-```
+1. **Auto-Click (User Facing)**: Used when the user clicks "View" in the Dashboard. `widgetEngine.openPage` creates a visible window and injects a script to find and click the row by `invoiceRef`.
+2. **ID Resolution (Background)**: Used when the app needs an internal ID for API calls (e.g., reverting workflow). `apiService.resolveInvoiceIdByRef` opens a hidden window, performs the same paginated search/click, but monitors navigation events to capture the numeric `_id` from the resulting URL.
 
 ## Window Types
 
-The app manages 4 types of BrowserWindows, all created through `windowManager.ts`:
+The app manages 4 types of BrowserWindows through `windowManager.ts`:
 
 ### 1. Main Window (`createMainWindow`)
-- **Size**: 1200x800
-- **Content**: React dashboard (Vite dev server at `localhost:5173` in dev, `dist/renderer/index.html` in prod)
-- **Preload**: `dist/preload.js` (contextBridge)
-- **Singleton**: Stored in `mainWindowRef`
+
+* **Size**: 1200x800
+* **Content**: React dashboard (Vite dev server or `index.html`)
+* **Preload**: `dist/preload.js` (contextBridge)
 
 ### 2. Login Window (`createLoginWindow`)
-- **Size**: 1024x768
-- **Content**: Loads `https://corporate.dice.tech` (the Dice login page)
-- **No preload**: Direct web page, no bridge needed
-- **Behavior**: Monitors navigation events. When URL contains `/app/` or `/app`, it sends `auth:loginComplete` to main window and closes itself. Both `did-navigate` and `did-navigate-in-page` are watched to catch SPA-style navigation.
+
+* **Size**: 1024x768
+* **Behavior**: Detects successful login via URL navigation to `/app` and sends `auth:loginComplete`.
 
 ### 3. Scraping Window (`createScrapingWindow`)
-- **Size**: 1280x900
-- **Content**: Any URL (passed by widget tasks)
-- **Shown**: `show: true` (visible during scraping)
-- **Lifecycle**: Created by widget tasks via `context.openWindow()`, closed by `context.closeWindow()` after extraction. Returns a Promise that resolves on `did-finish-load`.
+
+* **Size**: 1280x900
+* **Lifecycle**: Temporary window created by widget tasks or `apiService` for background data extraction.
 
 ### 4. Widget Window (`createWidgetWindow`)
-- **Size**: 1024x768
-- **Content**: Dice page URL (e.g., invoice list page)
-- **Tracked**: Stored in `managedWindows` Map by `widgetId`
-- **Purpose**: User-facing window opened when "View" is clicked in the dashboard. Sends `widget:windowClosed` when closed.
-- **Auto-click**: When `autoClickInvoiceRef` is provided in the `openPage` payload, the widget engine injects a script on `did-finish-load` that searches the table for the matching invoice ref and clicks its View button. The script supports pagination -- if the row is not found on the current page, it navigates through subsequent pages.
 
-## Authentication Flow
-
-```
-1. User clicks "Login to Dice" in header
-2. Renderer calls window.electronAPI.login()
-3. ipcRouter handles 'auth:login' -> createLoginWindow()
-4. Login window loads https://corporate.dice.tech
-5. User logs in manually on the Dice website
-6. Dice SPA navigates to /app/... after successful login
-7. windowManager detects URL change via did-navigate / did-navigate-in-page
-8. Sends 'auth:loginComplete' to main window, closes login window
-9. Renderer useAuth hook receives event, sets authenticated = true
-10. Auth check: session.defaultSession.cookies.get({ url: DICE_BASE_URL })
-    Looks for cookies with names containing 'token', 'session', or 'auth'
-```
+* **Size**: 1024x768
+* **Tracked**: Stored in `managedWindows` Map. Supports automated row-clicking and pagination via injected scripts.
 
 ## Module Dependency Graph
 
 ```
 main/main.ts
-  ├── main/windowManager.ts    (createMainWindow)
-  ├── main/ipcRouter.ts        (registerIpcHandlers)
-  ├── main/widgetEngine.ts     (loadWidgets)
-  └── utils/logger.ts          (createLogger)
+  ├── main/windowManager.ts
+  ├── main/ipcRouter.ts
+  ├── main/widgetEngine.ts
+  └── utils/logger.ts
 
 main/ipcRouter.ts
-  ├── main/widgetEngine.ts     (run, openPage, fetchData, listWidgets)
-  ├── main/windowManager.ts    (createLoginWindow, checkAuth)
+  ├── main/widgetEngine.ts
+  ├── main/windowManager.ts
+  ├── main/apiService.ts       (Invokes background API/ID resolution)
+  └── utils/logger.ts
+
+main/apiService.ts             (New)
+  ├── main/windowManager.ts    (Uses hidden windows for resolution)
   └── utils/logger.ts
 
 main/widgetEngine.ts
-  ├── main/windowManager.ts    (createWidgetWindow, getWidgetWindow, createScrapingWindow, getMainWindowRef)
-  ├── automation/scriptRunner.ts (executeScript)
-  ├── utils/logger.ts
-  └── widgets/*/               (dynamically loaded via require())
+  ├── main/windowManager.ts
+  ├── automation/scriptRunner.ts
+  └── widgets/*/               (Loaded via require())
 
-automation/scriptRunner.ts
-  └── utils/logger.ts
-
-extraction/domExtractor.ts     (NOT USED by any module)
-  └── automation/scriptRunner.ts
-
-widgets/*/task.ts
-  └── main/widgetEngine.ts     (WidgetContext type)
-
-widgets/*/config.ts
-  └── main/widgetEngine.ts     (WidgetConfig type)
 ```
 
 ## Security Model
 
-- `contextIsolation: true` on all windows
-- `nodeIntegration: false` on all windows
-- `sandbox: false` (needed for preload to access Node APIs)
-- Renderer communicates only through `window.electronAPI` exposed via `contextBridge`
-- No remote module usage
-- Auth relies on Electron's built-in session/cookie management
+* `contextIsolation: true` and `nodeIntegration: false` on all windows.
+* Renderer communicates ONLY through `window.electronAPI`.
+* Authentication uses a combination of Electron session cookies and `localStorage.getItem('embedToken')` retrieved from the Dice domain to authorize background `fetch` requests to the Heimdall API.
