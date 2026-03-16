@@ -19,6 +19,7 @@ export function Dashboard({ authenticated }: DashboardProps) {
 
   const invoiceWidget = widgets.find((w) => w.config.id === 'invoice');
   const pendingInvoiceWidget = widgets.find((w) => w.config.id === 'pending-invoice');
+  const bulkEmployeeWidget = widgets.find((w) => w.config.id === 'bulk-employee');
 
   async function handleFetchInvoices(mode: 'all' | 'topN') {
     setFetching(true);
@@ -64,6 +65,43 @@ export function Dashboard({ authenticated }: DashboardProps) {
 
   return (
     <div className="space-y-6">
+      
+      {/* BULK EMPLOYEE WIDGET SECTION */}
+      {bulkEmployeeWidget && (
+        <section className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-md">
+          <div className="border-b border-gray-100 bg-gradient-to-r from-slate-50 to-white px-6 py-5">
+            <h3 className="text-lg font-semibold text-gray-900">{bulkEmployeeWidget.config.name || 'Employee Management'}</h3>
+            <p className="mt-0.5 text-sm text-gray-500">{bulkEmployeeWidget.config.description || 'Manage bulk employee actions'}</p>
+          </div>
+
+          <div className="px-6 py-5">
+            {!authenticated && (
+              <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+                Please log in to Dice first using the button in the header.
+              </div>
+            )}
+
+            <div className="mb-4 flex flex-wrap items-center gap-3">
+              <button
+                onClick={() => runWidget('bulk-employee', undefined, { action: 'activate' })}
+                disabled={!authenticated}
+                className="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Activate Employees
+              </button>
+              <button
+                onClick={() => runWidget('bulk-employee', undefined, { action: 'deactivate' })}
+                disabled={!authenticated}
+                className="rounded-lg bg-red-600 px-5 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Deactivate Employees
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* INVOICE WIDGET SECTION */}
       {invoiceWidget && (
         <section className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-md">
           <div className="border-b border-gray-100 bg-gradient-to-r from-slate-50 to-white px-6 py-5">
@@ -130,6 +168,7 @@ export function Dashboard({ authenticated }: DashboardProps) {
         </section>
       )}
 
+      {/* PENDING INVOICE SECTION */}
       {pendingInvoiceWidget && (
         <PendingInvoiceSection
           widgetName={pendingInvoiceWidget.config.name}
